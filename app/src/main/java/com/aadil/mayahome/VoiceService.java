@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -36,6 +37,8 @@ public class VoiceService extends Service {
     private boolean muted = false;
     private long awakeUntil = 0;
     private int uttr = 0;
+    private boolean followUp = false;
+    private PowerManager.WakeLock wl;
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -44,9 +47,15 @@ public class VoiceService extends Service {
         main = new Handler(Looper.getMainLooper());
         am = (AudioManager) getSystemService(AUDIO_SERVICE);
         Esp.init(this);
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:voice");
+            wl.setReferenceCounted(false);
+            wl.acquire();
+        } catch (Exception ignored) { }
 
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        nm.createNotificationChannel(new NotificationChannel(CH, "Maya Home", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel(CH, "Jarvis", NotificationManager.IMPORTANCE_LOW));
 
         tts = new TextToSpeech(getApplicationContext(), new TextToSpeech.OnInitListener() {
             @Override public void onInit(int status) {
@@ -67,8 +76,8 @@ public class VoiceService extends Service {
             Intent open = new Intent(this, MainActivity.class);
             PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n = new Notification.Builder(this, CH)
-                    .setContentTitle("Maya Home")
-                    .setContentText("Hello Maya bolo - Maya sun rahi hai")
+                    .setContentTitle("Jarvis")
+                    .setContentText("Hey Jarvis bolo - Jarvis sun raha hai")
                     .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                     .setContentIntent(pi)
                     .setOngoing(true)
@@ -100,6 +109,7 @@ public class VoiceService extends Service {
         unmute();
         main.removeCallbacksAndMessages(null);
         try { if (tts != null) { tts.stop(); tts.shutdown(); } } catch (Exception ignored) { }
+        try { if (wl != null && wl.isHeld()) wl.release(); } catch (Exception ignored) { }
         super.onDestroy();
     }
 
@@ -152,7 +162,7 @@ public class VoiceService extends Service {
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Esp.lang());
             i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             mute();
             sr.startListening(i);
@@ -167,7 +177,10 @@ public class VoiceService extends Service {
         @Override public void onRmsChanged(float f) { }
         @Override public void onBufferReceived(byte[] b) { }
         @Override public void onEndOfSpeech() { }
-        @Override public void onPartialResults(Bundle b) { }
+        @Override public void onPartialResults(Bundle b) {
+            ArrayList<String> p = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (p != null && !p.isEmpty() && p.get(0) != null && !p.get(0).isEmpty()) AppState.heard = p.get(0) + " ...";
+        }
         @Override public void onEvent(int t, Bundle b) { }
 
         @Override public void onError(int e) {
@@ -200,6 +213,7 @@ public class VoiceService extends Service {
         main.post(new Runnable() {
             @Override public void run() {
                 speaking = false;
+                if (followUp) { followUp = false; setAwake(true); }
                 if (running) restartLater(250);
             }
         });
@@ -220,9 +234,13 @@ public class VoiceService extends Service {
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u" + (++uttr));
                 main.postDelayed(new Runnable() {
                     @Override public void run() {
-                        if (speaking) { speaking = false; startRec(); }
+                        if (speaking) {
+                            speaking = false;
+                            if (followUp) { followUp = false; setAwake(true); }
+                            startRec();
+                        }
                     }
-                }, 9000);
+                }, Math.max(9000, text.length() * 110L));
             }
         });
     }
@@ -247,11 +265,11 @@ public class VoiceService extends Service {
 
         if (awake) {
             setAwake(false);
-            runCommand(Parser.parse(best, AppState.names), true);
+            runCommand(Parser.parse(best, AppState.names), true, best);
             return;
         }
         if (!Esp.needWake()) {
-            runCommand(Parser.parse(best, AppState.names), false);
+            runCommand(Parser.parse(best, AppState.names), false, best);
             return;
         }
         String src = null;
@@ -260,17 +278,41 @@ public class VoiceService extends Service {
 
         String rest = Parser.stripWake(src);
         Parser.Cmd c = rest.isEmpty() ? null : Parser.parse(rest, AppState.names);
-        if (c != null) {
-            runCommand(c, true);
+        if (c != null || !rest.isEmpty()) {
+            runCommand(c, true, rest);
         } else {
             setAwake(true);
             say("Yes boss.");
         }
     }
 
-    private void runCommand(final Parser.Cmd c, final boolean reportNull) {
-        if (c == null) {
-            if (reportNull) say("Samjha nahi boss, dobara bolo.");
+    private void askAi(final String text) {
+        AppState.thinking = true;
+        AppState.question = text;
+        AppState.answer = "";
+        Esp.IO.execute(new Runnable() {
+            @Override public void run() {
+                String ans;
+                boolean ok = true;
+                try {
+                    ans = Llm.ask(text);
+                    if (ans.isEmpty()) { ans = "Is sawaal ka jawab nahi mila boss."; ok = false; }
+                } catch (Exception e) {
+                    ans = Llm.friendlyError(e);
+                    ok = false;
+                }
+                AppState.thinking = false;
+                AppState.answer = ans;
+                followUp = ok;
+                say(ans);
+            }
+        });
+    }
+
+    private void runCommand(final Parser.Cmd c, final boolean reportNull, final String text) {
+        if (c == null || c.intent.equals("noaction")) {
+            if (reportNull && text != null && !text.trim().isEmpty() && Esp.llmOn()) { askAi(text.trim()); return; }
+            if (reportNull) say(c == null ? "Samjha nahi boss, dobara bolo." : "On karna hai ya off, boss?");
             else restartLater(100);
             return;
         }

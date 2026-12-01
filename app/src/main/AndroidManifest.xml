@@ -20,7 +20,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Maya Home"
+        android:label="Jarvis"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 

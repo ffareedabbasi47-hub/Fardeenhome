@@ -6,6 +6,10 @@ final class AppState {
     static volatile boolean listening = false;
     static volatile boolean awake = false;
     static volatile boolean detecting = false;
+    static volatile boolean thinking = false;
+    static volatile String question = "";
+    static volatile String answer = "";
+    static volatile String llmNote = "";
     static volatile String ip = "";
     static volatile String heard = "";
     static volatile String say = "";
@@ -32,6 +36,10 @@ final class AppState {
         b.append(",\"listening\":").append(listening);
         b.append(",\"awake\":").append(awake);
         b.append(",\"detecting\":").append(detecting);
+        b.append(",\"thinking\":").append(thinking);
+        b.append(",\"question\":").append(q(question));
+        b.append(",\"answer\":").append(q(answer));
+        b.append(",\"llmNote\":").append(q(llmNote));
         b.append(",\"ip\":").append(q(ip));
         b.append(",\"heard\":").append(q(heard));
         b.append(",\"say\":").append(q(say));

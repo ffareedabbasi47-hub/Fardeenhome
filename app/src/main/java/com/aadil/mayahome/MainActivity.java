@@ -120,6 +120,21 @@ public class MainActivity extends Activity {
             });
         }
 
+        @JavascriptInterface public void llmTest() {
+            AppState.llmNote = "Test chal raha hai...";
+            Esp.IO.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        String a = Llm.ask("Say hello in one short sentence.");
+                        Llm.clearHistory();
+                        AppState.llmNote = "Chal raha hai: " + a;
+                    } catch (Exception e) {
+                        AppState.llmNote = Llm.friendlyError(e);
+                    }
+                }
+            });
+        }
+
         @JavascriptInterface public void batterySettings() {
             runOnUiThread(new Runnable() {
                 @Override public void run() {

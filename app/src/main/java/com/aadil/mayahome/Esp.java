@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import java.net.URLConnection;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -56,7 +57,7 @@ final class Esp {
                         }
                     } catch (Throwable t) { /* keep polling */ }
                 }
-            }, 1, 4, TimeUnit.SECONDS);
+            }, 1, 2, TimeUnit.SECONDS);
         }
     }
 
@@ -67,6 +68,10 @@ final class Esp {
     static String lang()  { return sp.getString("lang", "hi-IN"); }
     static boolean needWake()   { return sp.getBoolean("needWake", true); }
     static boolean voiceReply() { return sp.getBoolean("voiceReply", true); }
+    static String llmProvider() { return sp.getString("llmProvider", "claude"); }
+    static String llmKey()      { return sp.getString("llmKey", ""); }
+    static String llmModel()    { return sp.getString("llmModel", ""); }
+    static boolean llmOn()      { return sp.getBoolean("llmOn", true) && !llmKey().trim().isEmpty(); }
 
     private static void loadNames() {
         String[] d = {"Bulb 1", "Bulb 2", "Fan 1", "Fan 2"};
@@ -84,6 +89,10 @@ final class Esp {
             o.put("lang", lang());
             o.put("needWake", needWake());
             o.put("voiceReply", voiceReply());
+            o.put("llmProvider", llmProvider());
+            o.put("llmKey", llmKey());
+            o.put("llmModel", llmModel());
+            o.put("llmOn", sp.getBoolean("llmOn", true));
             JSONArray a = new JSONArray();
             for (String s : AppState.names) a.put(s);
             o.put("names", a);
@@ -101,6 +110,10 @@ final class Esp {
             if (o.has("lang")) e.putString("lang", o.getString("lang"));
             if (o.has("needWake")) e.putBoolean("needWake", o.getBoolean("needWake"));
             if (o.has("voiceReply")) e.putBoolean("voiceReply", o.getBoolean("voiceReply"));
+            if (o.has("llmProvider")) e.putString("llmProvider", o.getString("llmProvider"));
+            if (o.has("llmKey")) e.putString("llmKey", o.getString("llmKey").trim());
+            if (o.has("llmModel")) e.putString("llmModel", o.getString("llmModel").trim());
+            if (o.has("llmOn")) e.putBoolean("llmOn", o.getBoolean("llmOn"));
             if (o.has("names")) {
                 JSONArray a = o.getJSONArray("names");
                 for (int i = 0; i < 4 && i < a.length(); i++) {
@@ -127,7 +140,8 @@ final class Esp {
         HttpURLConnection c = null;
         try {
             URL u = new URL(urlStr);
-            c = (HttpURLConnection) u.openConnection();
+            Network wn = wifiNet();
+            c = (HttpURLConnection) (wn != null ? wn.openConnection(u) : u.openConnection());
             c.setConnectTimeout(timeoutMs);
             c.setReadTimeout(timeoutMs);
             c.setUseCaches(false);
@@ -146,18 +160,31 @@ final class Esp {
         }
     }
 
-    /** ESP32's own Wi-Fi has no internet: force our sockets onto the Wi-Fi network. */
+    /** Wi-Fi network (ESP32 ka apna Wi-Fi bina internet ka hota hai, isliye uska Network object seedha use karte hain). */
     @SuppressWarnings("deprecation")
-    static void bindWifi() {
+    static Network wifiNet() {
         try {
             ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network target = null;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) { target = n; break; }
+                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return n;
             }
-            cm.bindProcessToNetwork(target);
         } catch (Exception ignored) { }
+        return null;
+    }
+
+    /** Internet wala network (mobile data ya Wi-Fi jisme internet ho) - AI ke liye. */
+    @SuppressWarnings("deprecation")
+    static Network internetNet() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return n;
+            }
+        } catch (Exception ignored) { }
+        return null;
     }
 
     private static void applyStatus(String json) {
@@ -168,7 +195,6 @@ final class Esp {
     }
 
     static boolean refresh() {
-        bindWifi();
         String r = http(url("/api/status"), 2500);
         if (r == null) {
             AppState.connected = false;
@@ -188,7 +214,6 @@ final class Esp {
     }
 
     static boolean set(int n, boolean on) {
-        bindWifi();
         String r = http(url("/bulb" + n + "/" + (on ? "on" : "off")), 3500);
         if (r == null || r.equals("401")) return false;
         applyStatus(r);
@@ -197,7 +222,6 @@ final class Esp {
     }
 
     static boolean setAll(boolean on) {
-        bindWifi();
         String r = http(url("/all/" + (on ? "on" : "off")), 3500);
         if (r == null || r.equals("401")) return false;
         applyStatus(r);
@@ -271,8 +295,7 @@ final class Esp {
         AppState.detecting = true;
         lastDetect = System.currentTimeMillis();
         try {
-            bindWifi();
-            String found = null, foundId = null;
+                String found = null, foundId = null;
             List<String> quick = new ArrayList<String>();
             quick.add(ip());
             if (!quick.contains("192.168.4.1")) quick.add("192.168.4.1");
